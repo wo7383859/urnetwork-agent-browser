@@ -38,7 +38,7 @@
 - 免費檔**不是試用、無時間限制**：每天 30 GiB（00:00 UTC 刷新、不累積）、免綁卡。
 - 到 https://ur.io/ 用信箱＋密碼註冊（不要用 Instant Account，之後要用密碼登入）。
 - Network 名稱自己取；若被佔，網站要求新名須與現有名字差 3 字元以上。
-- **推薦碼 `QH4EKG`**：註冊時填這個，推薦人與被推薦人每天各 +3 GiB、終身有效（註冊後每日額度就是 33 GiB）。
+- **推薦碼 `QH4EKG`**：註冊時填這個，推薦人與被推薦人每天各 +3 GiB、終身有效（註冊後每日額度就是 33 GiB；但 2026-11-20 走通驗證時帳號頁顯示 30 GiB，加成是否入帳未確認，規劃用量先按 30 GiB 算）。
 - 信箱驗證：驗證碼不要重複嘗試同一個，遇到「Too many attempts」就等冷卻、按 Resend 拿新的（實測：重寄後的新碼在 47 分鐘後仍一次通過）。
 - 註冊完不要開任何試用／訂閱，免費檔就夠用。
 
@@ -93,6 +93,7 @@
 
 注意：
 - **auth code 5 分鐘過期**。先把 agent-browser 停在 Auth code 輸入框前面，再去產生碼，拿到立刻貼。
+- **auth code 是 684 字元的長碼**，設定頁顯示會被截斷（約 100 字元）；截斷版貼上去會被拒（Invalid auth code）。必須複製欄位實際值並核對字元數。
 - 坑：Auth code 表單閒置約 2 分鐘後，畫面會跳到 Cloudflare Security Verification（Turnstile 在自動化 Chrome 轉 40 秒以上仍 Stuck，過不了，跟 LINUX DO 同類）。解法：點「← Back to sign in options」或重開首頁，快速重走一次流程。
 - 登入後在 ur.io 網頁 App 按「Set up extension」，顯示「Extension connected and ready to use」即表示擴充功能已與帳號連結。
 - 完整登入頁（非 modal）沒有 Auth code 選項，一定要走首頁 modal。
@@ -109,6 +110,8 @@
 - 因此 Chrome 直連代理主機做 TLS 交握必然失敗，報 `ERR_PROXY_CONNECTION_FAILED`，擴充功能隨後自動 fallback、把 proxy 還原成本機轉發代理。
 - VM 的 DNS 對 bringyour.com 主機回 198.18.x.x 的 CGNAT 假 IP（DoH 查到的才是公網真實 IP）。`/etc/hosts` 是唯讀，寫不了。
 - 出口代理不會在 CONNECT 隧道內做 TLS 攔截（實測：經隧道拿到的憑證是 URnetwork 真實的 Let's Encrypt 憑證 `CN=bringyour.com`，不是 Hatch CA）。
+
+**連不上時先查 proxy 名額**：免費方案只有 1 個 proxy 名額，若被舊的 resident proxy 佔住，新連線會失敗；到 https://ur.io/app/proxies 把舊的移除（變「No proxies yet」）再連（2026-11-29 實測）。
 
 **彈窗操作要點**：
 - 彈窗是 Lit／shadow DOM：國家列表的每一行在無障礙樹裡沒有 ref，一般自動化點擊點不到。用倉庫裡的 `click-country.js`（遞迴穿透 shadowRoot 找國家名稱的文字節點、點其 parent）。
@@ -140,7 +143,7 @@
 
 ## 9. 暖機與設回（最容易誤判的地方）
 
-- **新 session 建好後約 10 分鐘才開始轉送流量**（兩組 session 實測：第一組連線後約 10 分鐘通，第二組約 8 分鐘通）。
+- **新 session 暖機時間不一定**（實測 1–11 分鐘都有：2026-11-17 兩組約 8–10 分鐘，2026-11-20 一組 1 分鐘內就通）。不要乾等固定時間，用下面的 curl 測到通為準。
 - 暖機過程分兩段：TLS 端點先通（`s_client` 交握成功、憑證正常），但 CONNECT 約 10 分鐘內沒回應（curl 25 秒超時、Chrome 報 ERR_TIMED_OUT）。**TLS 通 ≠ 代理可用**，要以「經代理拿到目標站回應」為準。
 - 暖機期間擴充功能的健康檢查會失敗，自動 fallback（proxy 還原成本機轉發代理）。**fallback 不會撤銷 session**——第一組 session 在 fallback 後經 curl 照樣能用。
 - 驗證代理是否暖好（不用等瀏覽器，轉發器須先用 `ur-connect.py` 對準該 session）：
@@ -148,7 +151,7 @@
   curl --proxy https://<host>:<port> --resolve "<host>:<port>:127.0.0.1" --proxy-insecure https://api.ipify.org
   ```
   （`--proxy-insecure` 是因為 curl 以 127.0.0.1 連線、憑證主機名對不上，Chrome 走解析規則則無此問題。）
-- 暖好之後跑 `python3 ~/workspace/tools/ur-chain/ur-restore.py`：它經 CDP 讀 `bridge_session`（`proxyHost`、`httpsProxyPort`、`signedProxyId`），把 proxy 設回 `https://<signedProxyId 小寫>.<proxyHost>:<httpsProxyPort>`，bypass 清單照原值。擴充功能驗證「現行 proxy 與 session 一致」後就不會再清掉它（實測 60 秒以上未被清，瀏覽正常）。腳本會讀回設定驗證。
+- 暖好之後，若擴充功能曾 fallback（proxy 被還原成本機轉發代理），跑 `python3 ~/workspace/tools/ur-chain/ur-restore.py` 把 proxy 設回；若流量已通、proxy 沒被清掉，不必跑這支：它經 CDP 讀 `bridge_session`（`proxyHost`、`httpsProxyPort`、`signedProxyId`），把 proxy 設回 `https://<signedProxyId 小寫>.<proxyHost>:<httpsProxyPort>`，bypass 清單照原值。擴充功能驗證「現行 proxy 與 session 一致」後就不會再清掉它（實測 60 秒以上未被清，瀏覽正常）。腳本會讀回設定驗證。
 
 ## 10. 驗證與重建
 
@@ -165,9 +168,9 @@
 4. 在 ur.io 網頁 App 按「Set up extension」，確認顯示「Extension connected and ready to use」
 5. 開彈窗頁，搜尋 United States，用 `click-country.js` 點選連線（見第 7 節）
 6. 立刻跑 `python3 ~/workspace/tools/ur-chain/ur-connect.py`，把轉發器對準新 session 的 host:port
-7. 等約 10 分鐘暖機（期間擴充功能會 fallback，不用理它；可用第 9 節的 curl 命令測暖好了沒）
-8. 暖好後跑 `python3 ~/workspace/tools/ur-chain/ur-restore.py` 把 proxy 設回 session 值
-9. 開 `https://api.ipify.org` 驗證出口 IP 已變成美國住宅 IP
+7. 等暖機（實測 1–11 分鐘；期間擴充功能可能 fallback，不用理它；用第 9 節的 curl 命令測暖好了沒）
+8. 暖好後若 proxy 已被 fallback 清掉，跑 `python3 ~/workspace/tools/ur-chain/ur-restore.py` 設回 session 值；沒被清掉就跳過
+9. 開 `https://api.ipify.org` 驗證出口 IP 已變成美國住宅 IP；出口 IP 會輪換，位置判斷再用第二個來源（如 ipinfo）交叉確認
 
 ## 11. 已知限制與注意事項
 
@@ -175,5 +178,5 @@
 - Cloudflare Turnstile 在 agent-browser 過不了（LINUX DO、Kilo 登入、ur.io 閒置驗證皆同）。ur.io 的 Auth code 流程本身不觸發驗證，但表單閒置會觸發。
 - Device session 的有效期未知（storage 裡沒有 expirationTime；登入 JWT 有效期 30 天）。session 過期或斷線時須重連（回第 10 節第 5 步起，不必重新登入，除非瀏覽器重開過）。
 - 擴充功能連線後，它的 API 呼叫（`api.bringyour.com`、`api.<cluster>.bringyour.com`）因 bypass 而走直連，在 VM 裡走不通；session 續約可能受影響，待觀察。
-- 流量消耗：瀏覽器所有流量都走 UR 出口，每日 33 GiB 上限（用推薦碼註冊）；用量在 ur.io App 的 Daily Data Balance 看。
+- 流量消耗：瀏覽器所有流量都走 UR 出口，每日 30 GiB 上限（推薦碼加成未確認入帳，先按 30 算）；用量在 ur.io App 的 Daily Data Balance 看。
 - 瀏覽器閒置約 2 小時會關閉；重開＝全新 profile，登入＋連線＋暖機要全部重來。
