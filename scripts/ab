@@ -1,0 +1,49 @@
+#!/bin/bash
+# agent-browser 啟動器：自動帶上本機轉發代理 + Hatch 出口 CA。
+# 用法：~/workspace/tools/agent-browser/ab open example.com
+#        ~/workspace/tools/agent-browser/ab snapshot
+#        ~/workspace/tools/agent-browser/ab screenshot shots/x.png
+#
+# 為什麼需要這層：
+# 1. VM 出口代理會擋 Chrome 直接發的 CONNECT（403 policy_denied），
+#    必須走本機轉發代理 127.0.0.1:18080（見 ../local-proxy/）。
+# 2. 出口代理會做 TLS 攔截，憑證由 Hatch Sandbox Egress CA 簽發，
+#    Chrome 須用 --ca-cert 信任它，否則報 ERR_CERT_AUTHORITY_INVALID。
+# 3. --ca-cert 只在啟動瀏覽器的那次呼叫生效（session 會記住），
+#    所以 open 時要帶；其他命令帶著也無妨。
+# 4. URnetwork 擴充功能（2026-11-17 裝上，見 extensions/urnetwork）：
+#    open 時自動用 --extension 載入，未登入連線前不影響瀏覽。
+
+DIR="$(dirname "$0")"
+# 轉發代理沒跑就先啟動
+if ! ss -ltn 2>/dev/null | grep -q "127.0.0.1:18080"; then
+  bash "$DIR/../local-proxy/start.sh" > /dev/null 2>&1
+fi
+export AGENT_BROWSER_PROXY=http://127.0.0.1:18080
+# 5. URnetwork 代理主機解析（2026-11-17）：擴充功能連線後把 Chrome proxy
+#    設成 https://<token>.<cluster>.bringyour.com:<port>，Chrome 須直連該主機，
+#    但 VM 沙箱擋所有直連對外 TCP。解法是把 *.bringyour.com 指到本機，
+#    由 ../ur-chain/ur-chain.js 轉發（經出口代理 CONNECT 到真實主機）。
+#    cluster 名稱每次連線都可能變（實測有 crisp、fireside），所以規則
+#    必須是 *.bringyour.com 通配，不能只寫某個 cluster；api.bringyour.com
+#    也會被指到本機，但它在 UR proxy 的 bypass 清單裡本來就直連、
+#    在 VM 裡直連本來就走不通，所以沒有額外損失。session 換 token 也
+#    不用改規則（萬用字元），但轉發器要跟著新 session 的 host/port 重起
+#    （見 ../ur-chain/ur-connect.py）。
+#    注意：規則值含空白，必須用 --args 單一引數傳；走 AGENT_BROWSER_ARGS
+#    會被拆成多個引數、規則只剩 "MAP" 而失效（2026-11-17 實測）。
+RESOLVER_ARGS=(--args "--host-resolver-rules=MAP *.bringyour.com 127.0.0.1")
+CA=/run/hatch/egress-tls/ca-bundle.pem
+[ -f "$CA" ] || CA=/usr/local/share/ca-certificates/hatch-egress-ca.crt
+# open / navigate / goto 這類會啟動瀏覽器的命令才加 --ca-cert
+# 有 URnetwork 擴充功能時也一起載入（目錄不存在就跳過）
+EXT_ARGS=()
+[ -d "$DIR/extensions/urnetwork" ] && EXT_ARGS+=(--extension "$DIR/extensions/urnetwork")
+case "$1" in
+  open|navigate|goto|connect)
+    exec "$DIR/node_modules/.bin/agent-browser" "$@" --ca-cert "$CA" "${RESOLVER_ARGS[@]}" "${EXT_ARGS[@]}"
+    ;;
+  *)
+    exec "$DIR/node_modules/.bin/agent-browser" "$@"
+    ;;
+esac
